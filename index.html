@@ -2422,10 +2422,10 @@ function scBatas10(c) {
   if (arb >= c) arb = c - scTick(c - 1);
   return {arb, ara};
 }
-let sc10Cache = null;
+let sc10Cache = {};   /* 21 Des 2026: simpan per tanggal - dulu satu slot, tertimpa bergantian (2.142 hitung ulang, SCALPING macet 7 detik) */
 function sc10Peta(sampai) {
   const kunci = daftarHari.length + "|" + (sampai || "");
-  if (sc10Cache && sc10Cache.kunci === kunci) return sc10Cache.peta;
+  if (sc10Cache[kunci]) return sc10Cache[kunci];
   const perTgl = {};
   daftarHari.forEach(r => { if (r.tgl && !perTgl[r.tgl]) perTgl[r.tgl] = r.baris || {}; });
   const tgl = Object.keys(perTgl).filter(t => !sampai || t <= sampai).sort().slice(-30);
@@ -2441,7 +2441,8 @@ function sc10Peta(sampai) {
   }); });
   const peta = {};
   Object.keys(n).forEach(k => { if (n[k] >= 2 && !lewat[k]) peta[k] = n[k]; });
-  sc10Cache = {kunci, peta};
+  if (Object.keys(sc10Cache).length > 20) sc10Cache = {};
+  sc10Cache[kunci] = peta;
   return peta;
 }
 const sc10 = (em, sampai) => !!((FCA && FCA[em]) || sc10Peta(sampai)[em]);
@@ -10658,7 +10659,7 @@ if ("serviceWorker" in navigator && location.protocol.startsWith("http"))
    berkas versi.txt di server; kalau nomornya beda, muncul tawaran muat ulang.
    Yang dibersihkan hanya salinan tampilan — data di HP tidak disentuh. */
 
-const VERSI_APP = "2026-12-14-1";
+const VERSI_APP = "2026-12-21-1";
 let batangVersiTampil = false;
 const mulaiApp = Date.now();
 
