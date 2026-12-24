@@ -2705,14 +2705,19 @@ async function tgS1Sinkron() {
   catch (e) { tgS1Waktu = Date.now(); if (!tgS1) tgS1 = {tanggal: {}}; return false; }
   finally { tgS1Jalan = false; }
 }
+let scUlangT = null;   /* 23 Des 2026: gambar ulang SCALPING digabung - beberapa pemicu dalam 600 ms jadi satu */
+function scJadwalUlang() {
+  if (scUlangT) return;
+  scUlangT = setTimeout(() => { scUlangT = null; if (subScr === "scalping") halScreener(); }, 600);
+}
 function panelTopGainer() {
   pakaiFcaGudang();
-  tgSinkronServer().then(ub => { if (ub && subScr === "scalping") halScreener(); });
-  tgS1Sinkron().then(ub => { if (ub && subScr === "scalping") halScreener(); });
-  tgBSSinkron().then(ub => { if (ub && subScr === "scalping") halScreener(); });   /* 14 Des 2026: broker Stockbit */
-  mfSinkronServer().then(ub => { if (ub && subScr === "scalping") halScreener(); });   /* 13 Nov 2026: kolom MF1 & Vol. NF */
+  /* 23 Des 2026: dulu tiap sinkron yang selesai menggambar ulang seluruh SCALPING sendiri-sendiri (3-5x berturut-turut,
+     "Page Unresponsive"). Sekarang ditunggu bersama lalu digambar ulang SEKALI. */
+  Promise.all([tgSinkronServer(), tgS1Sinkron(), tgBSSinkron(), mfSinkronServer()].map(x => x.catch(() => false)))
+    .then(r => { if (r.some(Boolean)) scJadwalUlang(); });
   muatProfilRinci(); muatOpini();   /* 18 Nov 2026: kolom Valuasi & Opini */
-  if (!(MILIK && PROFIL)) muatKlas().then(() => { if (MILIK && subScr === "scalping") halScreener(); });   /* 24 Nov 2026: grup pemilik di kolom Emiten */
+  if (!(MILIK && PROFIL)) muatKlas().then(() => { if (MILIK) scJadwalUlang(); });   /* 24 Nov 2026: grup pemilik di kolom Emiten */
   const hIni = tgHariIni(), S = tgMuat();
   const dTgl = [...new Set(Object.keys(S).filter(t => S[t] && (S[t].s1 || S[t].s2 || S[t].t1 || S[t].t2)).concat([hIni]))].sort();
   if (!tgTgl || dTgl.indexOf(tgTgl) < 0) tgTgl = hIni;
@@ -10682,7 +10687,7 @@ if ("serviceWorker" in navigator && location.protocol.startsWith("http"))
    berkas versi.txt di server; kalau nomornya beda, muncul tawaran muat ulang.
    Yang dibersihkan hanya salinan tampilan — data di HP tidak disentuh. */
 
-const VERSI_APP = "2026-12-22-1";
+const VERSI_APP = "2026-12-24-1";
 let batangVersiTampil = false;
 const mulaiApp = Date.now();
 
@@ -10825,7 +10830,49 @@ function dbJalan(lumbung, mode, fn) {
   }));
 }
 const dbSemua  = (l = "hari")    => dbJalan(l, "readonly",  s => s.getAll());
-const dbSimpan = (rec, l = "hari") => dbJalan(l, "readwrite", s => s.put(rec));
+const dbSimpan = (rec, l = "hari") => dbJalan(l, "readwrite", s => s.put(l === "broker" ? brkUntukDisimpan(rec) : rec));
+/* 24 Des 2026: FORMAT RINGKAS DATA BROKER di IndexedDB.
+   Dulu tiap baris broker disimpan sebagai objek sendiri ({tgl, em, br, beli, jual, avgB, avgJ}) - 228 hari = 3,5 juta
+   objek yang harus dibongkar satu per satu tiap app dibuka (20-90 detik, "Page Unresponsive"). Sekarang tiap rekaman
+   menyimpan kolom angka (typed array) + daftar kode: dibaca puluhan kali lebih cepat. Di memori (daftarHariBroker,
+   trxImpor) bentuknya TETAP objek seperti dulu, jadi semua menu tidak berubah. Rekaman lama (masih punya r.isi)
+   dibaca seperti biasa lalu ditulis ulang ke format ringkas sekali, di latar, sesudah app selesai memuat. */
+function brkUntukDisimpan(rec) {
+  if (!rec || !rec.isi) return rec;
+  const o = {}; Object.keys(rec).forEach(k => { if (k !== "isi") o[k] = rec[k]; });
+  o.kp = brkKompres(rec.isi); return o;
+}
+function brkKompres(isi) {
+  const em = [], br = [], tg = [], iE = {}, iB = {}, iT = {};
+  const id = (L, I, v) => { let k = I[v]; if (k === undefined) { k = I[v] = L.length; L.push(v); } return k; };
+  const P = {};
+  Object.keys(isi || {}).forEach(p => {
+    const A = Array.isArray(isi[p]) ? isi[p] : [], n = A.length;
+    const o = {e: new Uint16Array(n), b: new Uint16Array(n), t: new Uint16Array(n), beli: new Float64Array(n),
+               jual: new Float64Array(n), avgB: new Float64Array(n), avgJ: new Float64Array(n)};
+    for (let i = 0; i < n; i++) { const x = A[i];
+      o.e[i] = id(em, iE, x.em); o.b[i] = id(br, iB, x.br); o.t[i] = id(tg, iT, x.tgl);
+      o.beli[i] = +x.beli || 0; o.jual[i] = +x.jual || 0; o.avgB[i] = +x.avgB || 0; o.avgJ[i] = +x.avgJ || 0; }
+    P[p] = o;
+  });
+  return {v: 1, em, br, tg, P};
+}
+function brkBuka(kp) {
+  const isi = {};
+  Object.keys((kp && kp.P) || {}).forEach(p => {
+    const o = kp.P[p], n = o.e.length, A = new Array(n);
+    for (let i = 0; i < n; i++) A[i] = {tgl: kp.tg[o.t[i]], em: kp.em[o.e[i]], br: kp.br[o.b[i]],
+      beli: o.beli[i], jual: o.jual[i], avgB: o.avgB[i], avgJ: o.avgJ[i]};
+    isi[p] = A;
+  });
+  return isi;
+}
+async function brkPindahFormat(lama) {   /* sekali saja: rekaman format lama -> format ringkas, tanpa membekukan layar */
+  for (const r of lama) {
+    try { await dbSimpan(r, "broker"); } catch (e) { return; }
+    await new Promise(res => setTimeout(res, 30));
+  }
+}
 const dbHapus  = (tgl, l = "hari") => dbJalan(l, "readwrite", s => s.delete(tgl));
 const dbKosong = (l = "hari")    => dbJalan(l, "readwrite", s => s.clear());
 
@@ -15002,26 +15049,34 @@ function bacaBrokerVertikal(namaFile, wb) {
 async function muatBroker() {
   try {
     const rec = (await dbSemua("broker")) || [];
-    daftarHariBroker = rec.slice().sort((a, b) => a.tgl < b.tgl ? 1 : -1);
-    trxImpor = {REG: [], NEGO: [], TUNAI: []};
+    const urut = rec.slice().sort((a, b) => a.tgl < b.tgl ? 1 : -1);
+    /* 24 Des 2026: diisi ke wadah baru lalu dipasang SEKALIGUS di akhir, dan tiap ±40 ms memberi jeda ke layar
+       (dulu satu blok panjang yang membekukan app). Selama memuat, menu memakai data sebelumnya. */
+    const baru = {REG: [], NEGO: [], TUNAI: []}, lama = [];
+    let jeda = performance.now();
     /* satu tanggal hanya boleh masuk sekali, walau ada di dua rekaman
        (mis. sudah diunduh dari server lalu diimpor lagi dari berkas) */
     const sudah = new Set();
-    daftarHariBroker.forEach(r => {
+    for (const r of urut) {
+      if (r.isi) lama.push(r); else r.isi = brkBuka(r.kp);
+      delete r.kp;
+      if (performance.now() - jeda > 40) { await new Promise(res => setTimeout(res, 0)); jeda = performance.now(); }
       const tglRek = new Set();
       PAPAN.forEach(p => (r.isi[p] || []).forEach(x => tglRek.add(x.tgl)));
       const pakai = new Set([...tglRek].filter(t => !sudah.has(t)));
-      if (!pakai.size) return;
+      if (!pakai.size) continue;
       PAPAN.forEach(p => (r.isi[p] || []).forEach(x => {
         if (!pakai.has(x.tgl)) return;
         const f = faktorSplitBroker(x.em, x.tgl);
-        trxImpor[p].push(f === 1 ? x : Object.assign({}, x, {
+        baru[p].push(f === 1 ? x : Object.assign({}, x, {
           beli: x.beli * f, jual: x.jual * f,
           avgB: x.avgB / f, avgJ: x.avgJ / f}));
       }));
       pakai.forEach(t => sudah.add(t));
-    });
+    }
+    daftarHariBroker = urut; trxImpor = baru;
     segarkanTrx();
+    if (lama.length) setTimeout(() => brkPindahFormat(lama), 3000);
   } catch (e) { trxImpor = {REG: [], NEGO: [], TUNAI: []}; segarkanTrx(); }
 }
 
@@ -17502,7 +17557,15 @@ function rekKartuAksi(em) {
 let rekValBuka = false;
 const VAL_MCAP = 5000, VAL_MIN = 8;   /* Rp miliar (= Rp5 T), minimal pembanding */
 function valKuantil(xs, p) { const a = xs.slice().sort((x, y) => x - y), k = (a.length - 1) * p, f = Math.floor(k), c = Math.min(f + 1, a.length - 1); return a[f] + (a[c] - a[f]) * (k - f); }
+let valCache = {kunci: null, m: {}};   /* 23 Des 2026: hasil valuasi per emiten disimpan selama data sama (dulu dihitung ulang tiap gambar) */
 function valHitung(em) {
+  const kunci = [PROFIL, DATA, daftarHari.length, Object.keys(barisScr).length];
+  const vk = valCache.kunci;
+  if (!vk || kunci.some((x, i) => x !== vk[i])) valCache = {kunci, m: {}};
+  if (!(em in valCache.m)) valCache.m[em] = valHitungAsli(em);
+  return valCache.m[em];
+}
+function valHitungAsli(em) {
   const P = PROFIL && PROFIL.data, pr = P && P[em];
   if (!pr) return {tunggu: !PROFIL};
   const mc = k => metrik(k, "Kapitalisasi pasar (Rp miliar)") || 0;
@@ -17851,8 +17914,9 @@ async function sinkron(diam) {
     const bolehHrg = batasiBulan(man.tanggal_harga, BULAN_HARGA);
 
     const adaBrk = new Set();
-    daftarHariBroker.forEach(r => PAPAN.forEach(p =>
-      (r.isi[p] || []).forEach(x => adaBrk.add(x.tgl))));
+    /* 24 Des 2026: pakai daftar tanggal rekaman kalau ada (dulu 3,9 juta baris dibaca satu per satu tiap sinkron) */
+    daftarHariBroker.forEach(r => { if (Array.isArray(r.tanggal) && r.tanggal.length) r.tanggal.forEach(t => adaBrk.add(t));
+      else PAPAN.forEach(p => (r.isi[p] || []).forEach(x => adaBrk.add(x.tgl))); });
 
     /* Bulan yang tersimpan di HP masih berisi tabel NETT diunduh ULANG sekali.
 
@@ -17875,26 +17939,40 @@ async function sinkron(diam) {
        82 emiten tertumpuk jadi satu: broker yang membeli saham A dan menjual saham B
        di hari yang sama tampak "dua sisi", sehingga hampir setiap tanggal terlihat
        gross walaupun datanya nett - dan penarikan ulang tidak pernah terpicu. */
-    const blokBrk = {};
-    daftarHariBroker.forEach(r => PAPAN.forEach(p =>
-      (r.isi[p] || []).forEach(x => {
-        const k = x.tgl + "|" + p + "|" + x.em;
-        const b = blokBrk[k] || (blokBrk[k] = {});
-        const a = b[x.br] || (b[x.br] = {beli: 0, jual: 0});
-        a.beli += x.beli; a.jual += x.jual;
-      })));
     /* Diperiksa per TANGGAL, bukan per bulan. Satu bulan bisa bercampur: 3-24
        Agustus masih data nett lama sementara 26-31 Agustus sudah gross. Kalau
        dinilai per bulan, adanya beberapa hari gross membuat seluruh Agustus
-       dianggap sudah benar dan tanggal nett-nya tidak pernah tergantikan. */
+       dianggap sudah benar dan tanggal nett-nya tidak pernah tergantikan.
+       24 Des 2026: hasil pemeriksaan disimpan per REKAMAN (kunci tgl|waktu|jumlah) di localStorage, jadi tiap
+       rekaman cukup diperiksa sekali - dulu seluruh 3,9 juta baris dihitung ulang tiap sinkron (macet ±5 detik). */
     const tglGross = new Set(), tglAda = new Set();
-    Object.keys(blokBrk).forEach(k => {
-      const t = k.slice(0, 10);
-      const br = blokBrk[k];
-      const kode = Object.keys(br);
-      if (kode.length >= 6) tglAda.add(t);
-      if (kode.some(x => br[x].beli > 0 && br[x].jual > 0)) tglGross.add(t);
-    });
+    let cekGross = {};
+    try { cekGross = JSON.parse(localStorage.getItem("titenCekGross") || "{}") || {}; } catch (e) { cekGross = {}; }
+    const cekBaru = {};
+    for (const r of daftarHariBroker) {
+      const kunci = r.tgl + "|" + (r.waktu || 0) + "|" + (r.jumlah || 0);
+      let hs = cekGross[kunci];
+      if (!hs) {
+        const blokBrk = {};
+        PAPAN.forEach(p => (r.isi[p] || []).forEach(x => {
+          const k = x.tgl + "|" + p + "|" + x.em;
+          const b = blokBrk[k] || (blokBrk[k] = {});
+          const a = b[x.br] || (b[x.br] = {beli: 0, jual: 0});
+          a.beli += x.beli; a.jual += x.jual;
+        }));
+        const ada = new Set(), gr = new Set();
+        Object.keys(blokBrk).forEach(k => {
+          const t = k.slice(0, 10), br = blokBrk[k], kode = Object.keys(br);
+          if (kode.length >= 6) ada.add(t);
+          if (kode.some(x => br[x].beli > 0 && br[x].jual > 0)) gr.add(t);
+        });
+        hs = [[...ada], [...gr]];
+        await new Promise(res => setTimeout(res, 0));
+      }
+      cekBaru[kunci] = hs;
+      hs[0].forEach(t => tglAda.add(t)); hs[1].forEach(t => tglGross.add(t));
+    }
+    try { localStorage.setItem("titenCekGross", JSON.stringify(cekBaru)); } catch (e) {}
     const tglNett = new Set([...tglAda].filter(t => !tglGross.has(t)));
     const blnNett = new Set([...tglNett].map(bulanDari)
       .filter(bl => !sudahSegar.has(bl)));
